@@ -92,16 +92,13 @@ python3 -m venv .venv --system-site-packages
 source .venv/bin/activate
 pip install -r requirements-rpi.txt
 
-# 1. Build frontend static bundle (one-time)
-cd frontend && npm install && npm run build && cd ..
-
-# 2. Run interactive hardware self-test first
+# 1. Run interactive hardware self-test first (frontend/dist is pre-built; Node.js not required on Pi)
 python scripts/hardware_self_test.py
 
-# 3. Switch HARDWARE_MODE = "rpi" in config.py (or export HARDWARE_MODE=rpi)
+# 2. Switch HARDWARE_MODE = "rpi" in config.py (or export HARDWARE_MODE=rpi)
 export HARDWARE_MODE=rpi
 
-# 4. Start daemon & API/React dashboard (http://<pi-ip>:8000)
+# 3. Start daemon & API/React dashboard (http://<pi-ip>:8000)
 python hardware_daemon.py &
 python api.py
 ```

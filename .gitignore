@@ -7,4 +7,3 @@ __pycache__/
 *.db-shm
 .oled_preview.png
 frontend/node_modules/
-frontend/dist/
