@@ -18,7 +18,7 @@ OLED_PREVIEW_PATH = Path(
 )
 
 # Runtime Mode: "mock" (local simulator) or "rpi" (Raspberry Pi 3 B+ GPIO/I2C/1-Wire)
-HARDWARE_MODE = os.getenv("HARDWARE_MODE", "mock").strip().lower()
+HARDWARE_MODE = os.getenv("HARDWARE_MODE", "rpi").strip().lower()
 
 # Time acceleration factor for accumulated operating hours.
 # 1.0 = real wall-clock hours; 360.0 = 10 real seconds per 1.0 simulated hour.
