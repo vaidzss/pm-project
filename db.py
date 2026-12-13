@@ -218,10 +218,25 @@ CREATE TABLE IF NOT EXISTS System_State (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS RFID_Tag_Registry (
+    tag_uid TEXT PRIMARY KEY,
+    target TEXT NOT NULL CHECK(target IN ('ALL', 'ST-01', 'ST-02', 'ST-03')),
+    label TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS RFID_Scan_Log (
+    scan_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    tag_uid TEXT NOT NULL,
+    target TEXT NOT NULL,
+    label TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON Sensor_Telemetry(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_runtime_machine_ts ON Runtime_Log(machine_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_wo_plan_status ON Work_Order(plan_id, status);
 CREATE INDEX IF NOT EXISTS idx_cmd_processed ON Hardware_Command_Queue(processed, cmd_id);
+CREATE INDEX IF NOT EXISTS idx_rfid_scan_id ON RFID_Scan_Log(scan_id DESC);
 """
 
 
@@ -355,6 +370,94 @@ def seed_initial_data(conn: sqlite3.Connection, now: datetime | None = None) -> 
             """,
             (row["machine_id"], now_iso),
         )
+
+    # Always ensure default RFID tags exist in RFID_Tag_Registry
+    for tag_uid, target, label in config.RFID_DEFAULT_TAGS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO RFID_Tag_Registry (tag_uid, target, label)
+            VALUES (?, ?, ?)
+            """,
+            (normalize_uid(tag_uid), target, label),
+        )
+
+
+def normalize_uid(tag_uid: str) -> str:
+    """Normalize an RFID UID to uppercase colon-separated hex (e.g. 'E1:E9:16:06')."""
+    cleaned = "".join(ch for ch in str(tag_uid).upper() if ch in "0123456789ABCDEF")
+    if len(cleaned) >= 2 and len(cleaned) % 2 == 0:
+        return ":".join(cleaned[i : i + 2] for i in range(0, len(cleaned), 2))
+    return str(tag_uid).strip().upper()
+
+
+def lookup_rfid_tag(conn: sqlite3.Connection, tag_uid: str) -> dict[str, Any] | None:
+    """Lookup a tag UID in RFID_Tag_Registry."""
+    norm = normalize_uid(tag_uid)
+    row = conn.execute(
+        "SELECT tag_uid, target, label FROM RFID_Tag_Registry WHERE tag_uid = ?",
+        (norm,),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def register_rfid_tag(
+    conn: sqlite3.Connection,
+    tag_uid: str,
+    target: str,
+    label: str,
+) -> dict[str, Any]:
+    """Register or update an RFID card in RFID_Tag_Registry."""
+    norm_uid = normalize_uid(tag_uid)
+    clean_target = str(target).strip().upper()
+    clean_label = str(label).strip()
+    if not norm_uid or ":" not in norm_uid:
+        raise ValueError("Invalid RFID tag UID (expected hex bytes such as E1:E9:16:06).")
+    if clean_target not in ("ALL", *config.STATION_IDS):
+        raise ValueError(f"Invalid RFID target '{clean_target}'. Must be ALL or a station ID.")
+    if not clean_label:
+        raise ValueError("Card label is required.")
+
+    conn.execute(
+        """
+        INSERT INTO RFID_Tag_Registry (tag_uid, target, label)
+        VALUES (?, ?, ?)
+        ON CONFLICT(tag_uid) DO UPDATE SET
+            target = excluded.target,
+            label = excluded.label
+        """,
+        (norm_uid, clean_target, clean_label),
+    )
+    return {"tag_uid": norm_uid, "target": clean_target, "label": clean_label}
+
+
+def record_rfid_scan(
+    conn: sqlite3.Connection,
+    tag_uid: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Record an RFID tap into RFID_Scan_Log, resolving target/label from registry."""
+    norm_uid = normalize_uid(tag_uid)
+    reg = lookup_rfid_tag(conn, norm_uid)
+    known = reg is not None
+    target = reg["target"] if reg else "UNKNOWN"
+    label = reg["label"] if reg else "Unregistered Tag"
+    ts_iso = utc_iso(now)
+
+    cur = conn.execute(
+        """
+        INSERT INTO RFID_Scan_Log (timestamp, tag_uid, target, label)
+        VALUES (?, ?, ?, ?)
+        """,
+        (ts_iso, norm_uid, target, label),
+    )
+    return {
+        "scan_id": int(cur.lastrowid),
+        "timestamp": ts_iso,
+        "tag_uid": norm_uid,
+        "target": target,
+        "label": label,
+        "known": known,
+    }
 
 
 def enqueue_command(

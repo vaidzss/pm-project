@@ -72,6 +72,20 @@ def decode_mpu6050_registers(
     return accel_rms_g, gyro_rms_dps
 
 
+def parse_rc522_anticollision(rx_bytes: bytes | list[int]) -> str | None:
+    """Validate 5-byte RC522 anticollision response [UID0..UID3, BCC] and format UID.
+
+    Checks XOR BCC checksum (uid0 ^ uid1 ^ uid2 ^ uid3 == bcc) and returns
+    uppercase colon-separated hex (e.g. 'E1:E9:16:06'), or None if invalid.
+    """
+    if not rx_bytes or len(rx_bytes) < 5:
+        return None
+    u0, u1, u2, u3, bcc = (int(b) & 0xFF for b in rx_bytes[:5])
+    if (u0 ^ u1 ^ u2 ^ u3) != bcc:
+        return None
+    return f"{u0:02X}:{u1:02X}:{u2:02X}:{u3:02X}"
+
+
 class RpiHardwareDriver(HardwareInterface):
     """Real Raspberry Pi 3 B+ GPIO, I2C (MPU6050/INA219/SSD1306), and 1-Wire (DS18B20) driver."""
 
@@ -86,6 +100,27 @@ class RpiHardwareDriver(HardwareInterface):
     _INA_REG_POWER = 0x03
     _INA_REG_CURRENT = 0x04
     _INA_REG_CALIBRATION = 0x05
+
+    # RC522 registers & commands
+    _RC_COMMAND_REG = 0x01
+    _RC_COMM_IRQ_REG = 0x04
+    _RC_ERROR_REG = 0x06
+    _RC_FIFO_DATA_REG = 0x09
+    _RC_FIFO_LEVEL_REG = 0x0A
+    _RC_BIT_FRAMING_REG = 0x0D
+    _RC_MODE_REG = 0x11
+    _RC_TX_CONTROL_REG = 0x14
+    _RC_TX_ASK_REG = 0x15
+    _RC_RF_CFG_REG = 0x26
+    _RC_TMODE_REG = 0x2A
+    _RC_TPRESCALER_REG = 0x2B
+    _RC_TRELOAD_H_REG = 0x2C
+    _RC_TRELOAD_L_REG = 0x2D
+    _RC_VERSION_REG = 0x37
+    _RC_PCD_IDLE = 0x00
+    _RC_PCD_TRANSCEIVE = 0x0C
+    _RC_PCD_RESETPHASE = 0x0F
+    _RC_VALID_VERSIONS = (0x82, 0x91, 0x92)
 
     def __init__(self) -> None:
         self._event_queue: queue.Queue[tuple[str, str]] = queue.Queue()
@@ -104,12 +139,15 @@ class RpiHardwareDriver(HardwareInterface):
         self._buzzer: Any = None
         self._bus: Any = None
         self._oled: Any = None
+        self._spi: Any = None
+        self._rfid_rst: Any = None
         self._relay_active = False
         self._motor_active = False
         self._oled_lines: list[str] = []
         self._mpu_ready = False
         self._ina_ready = False
         self._oled_ready = False
+        self._rfid_ready = False
 
         self._cached_temp_c: float | None = None
         self._cached_ds_status: str = "UNAVAILABLE"
@@ -182,6 +220,8 @@ class RpiHardwareDriver(HardwareInterface):
             self._motor_active = False
 
         self._init_i2c_devices()
+        if config.RFID_ENABLED:
+            self._init_rc522(DigitalOutputDevice)
 
         # Non-blocking background DS18B20 1-Wire worker (750ms conversion never stalls 1 Hz loop)
         self._ds_thread = threading.Thread(
@@ -262,6 +302,108 @@ class RpiHardwareDriver(HardwareInterface):
     def _read_bytes(self, addr: int, reg: int, length: int) -> bytes:
         return bytes(self._bus.read_i2c_block_data(addr, reg, length))
 
+    def _rc522_write_reg(self, reg: int, val: int) -> None:
+        self._spi.xfer2([((reg << 1) & 0x7E), val & 0xFF])
+
+    def _rc522_read_reg(self, reg: int) -> int:
+        resp = self._spi.xfer2([(((reg << 1) & 0x7E) | 0x80), 0x00])
+        return int(resp[1]) & 0xFF
+
+    def _init_rc522(self, digital_output_cls) -> None:
+        try:
+            import spidev
+
+            self._rfid_rst = digital_output_cls(
+                config.RFID_RST_PIN,
+                active_high=True,
+                initial_value=False,
+            )
+            time.sleep(0.01)
+            self._rfid_rst.on()
+            time.sleep(0.05)
+
+            spi = spidev.SpiDev()
+            spi.open(config.RFID_SPI_BUS, config.RFID_SPI_DEVICE)
+            spi.max_speed_hz = config.RFID_SPI_MAX_SPEED_HZ
+            spi.mode = 0
+            self._spi = spi
+
+            # Soft reset
+            self._rc522_write_reg(self._RC_COMMAND_REG, self._RC_PCD_RESETPHASE)
+            time.sleep(0.05)
+
+            version = self._rc522_read_reg(self._RC_VERSION_REG)
+            if version not in self._RC_VALID_VERSIONS:
+                logger.warning(
+                    "RC522 unexpected VersionReg 0x%02X (expected 0x82/0x91/0x92); RFID disabled.",
+                    version,
+                )
+                self._rfid_ready = False
+                return
+
+            # Timer & RF initialization
+            self._rc522_write_reg(self._RC_TMODE_REG, 0x8D)
+            self._rc522_write_reg(self._RC_TPRESCALER_REG, 0x3E)
+            self._rc522_write_reg(self._RC_TRELOAD_L_REG, 30)
+            self._rc522_write_reg(self._RC_TRELOAD_H_REG, 0)
+            self._rc522_write_reg(self._RC_TX_ASK_REG, 0x40)
+            self._rc522_write_reg(self._RC_MODE_REG, 0x3D)
+            self._rc522_write_reg(self._RC_RF_CFG_REG, 0x70)
+
+            tx_ctrl = self._rc522_read_reg(self._RC_TX_CONTROL_REG)
+            if (tx_ctrl & 0x03) != 0x03:
+                self._rc522_write_reg(self._RC_TX_CONTROL_REG, tx_ctrl | 0x03)
+
+            self._rfid_ready = True
+            logger.info("RC522 RFID initialized on /dev/spidev%d.%d (VersionReg=0x%02X)",
+                        config.RFID_SPI_BUS, config.RFID_SPI_DEVICE, version)
+        except Exception as exc:
+            logger.warning("RC522 RFID unavailable (%s); continuing without RFID.", exc)
+            self._rfid_ready = False
+
+    def _rc522_transceive(self, tx_data: list[int], tx_bits: int = 0) -> list[int] | None:
+        self._rc522_write_reg(self._RC_COMMAND_REG, self._RC_PCD_IDLE)
+        self._rc522_write_reg(self._RC_COMM_IRQ_REG, 0x7F)
+        self._rc522_write_reg(self._RC_FIFO_LEVEL_REG, 0x80)  # flush FIFO
+
+        for b in tx_data:
+            self._rc522_write_reg(self._RC_FIFO_DATA_REG, b)
+
+        self._rc522_write_reg(self._RC_BIT_FRAMING_REG, tx_bits & 0x07)
+        self._rc522_write_reg(self._RC_COMMAND_REG, self._RC_PCD_TRANSCEIVE)
+        self._rc522_write_reg(self._RC_BIT_FRAMING_REG, (tx_bits & 0x07) | 0x80)
+
+        deadline = time.monotonic() + 0.025
+        irq = 0
+        while time.monotonic() < deadline:
+            irq = self._rc522_read_reg(self._RC_COMM_IRQ_REG)
+            if irq & 0x31:  # RxIRq (0x20), IdleIRq (0x10), or TimerIRq (0x01)
+                break
+
+        self._rc522_write_reg(self._RC_BIT_FRAMING_REG, tx_bits & 0x07)
+        if not (irq & 0x30):
+            return None
+        if self._rc522_read_reg(self._RC_ERROR_REG) & 0x1B:
+            return None
+
+        fifo_len = min(16, self._rc522_read_reg(self._RC_FIFO_LEVEL_REG))
+        return [self._rc522_read_reg(self._RC_FIFO_DATA_REG) for _ in range(fifo_len)]
+
+    def poll_rfid(self) -> list[str]:
+        """Non-blocking poll for ISO14443A 4-byte UID via WUPA (0x52) + anticollision (0x93, 0x20)."""
+        if not config.RFID_ENABLED or not self._rfid_ready or self._spi is None:
+            return []
+        try:
+            atqa = self._rc522_transceive([0x52], tx_bits=7)
+            if not atqa or len(atqa) < 2:
+                return []
+            anticol = self._rc522_transceive([0x93, 0x20], tx_bits=0)
+            uid = parse_rc522_anticollision(anticol or [])
+            return [uid] if uid else []
+        except Exception as exc:
+            logger.warning("RC522 poll error (%s); continuing.", exc)
+            return []
+
     def cleanup(self) -> None:
         self._stop_event.set()
         try:
@@ -303,6 +445,17 @@ class RpiHardwareDriver(HardwareInterface):
             if self._bus is not None:
                 try:
                     self._bus.close()
+                except Exception:
+                    pass
+            if self._spi is not None:
+                try:
+                    self._spi.close()
+                except Exception:
+                    pass
+            if self._rfid_rst is not None:
+                try:
+                    self._rfid_rst.off()
+                    self._rfid_rst.close()
                 except Exception:
                     pass
 
@@ -471,6 +624,7 @@ class RpiHardwareDriver(HardwareInterface):
                 "ina219": ina_status,
                 "mpu6050": mpu_status,
                 "oled": "OK" if self._oled_ready else "UNAVAILABLE",
+                "rfid": "DISABLED" if not config.RFID_ENABLED else ("OK" if self._rfid_ready else "UNAVAILABLE"),
             },
         )
 

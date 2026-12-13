@@ -27,7 +27,8 @@ Production-clean, deterministic rule-based Preventive Maintenance (PM) schedulin
 | **ST-02 Overlock** | RUN/STOP / DONE | GPIO6 / GPIO26 | Pin 31 / Pin 37 | Wired to GND (internal pull-up) |
 | **ST-03 Cutting** | RGB LED (R / G / B) | GPIO21 / 12 / 20 | Pin 40 / 32 / 38 | 330 Ohm per channel |
 | **ST-03 Cutting** | RUN/STOP / DONE | GPIO16 / GPIO13 | Pin 36 / Pin 33 | Wired to GND (internal pull-up) |
-| **Relay Module** | IN (Active-LOW) | GPIO7 | Pin 26 | VCC=5V (Pin 2), GND=Pin 6; COM=ext 5V(+), NO->INA219->Motor(+) |
+| **Relay Module** | IN (Active-LOW) | GPIO7 | Pin 26 | VCC=5V (Pin 2), GND=Pin 6; COM=ext 5V(+), NO->INA219->Motor(+); freed by `dtoverlay=spi0-1cs` |
+| **RFID-RC522** | SPI0 CE0 / RST | GPIO8 (CE0) / GPIO14 (RST) | Pin 24 / Pin 8 | `MOSI=GPIO10(19)`, `MISO=GPIO9(21)`, `SCK=GPIO11(23)`; pure `spidev` + `gpiozero` |
 | **Motor NPN Switch** | Base (via 1 kOhm) | GPIO18 | Pin 12 | Motor(-) to Collector, Emitter to GND, 1N4007 flyback across motor |
 | **Active 5V Buzzer** | NPN Base (via 1 kOhm) | GPIO15 | Pin 10 | Powered by Pi 5V (Pin 4), Active-HIGH |
 
@@ -74,8 +75,8 @@ Production-clean, deterministic rule-based Preventive Maintenance (PM) schedulin
 Run `sudo raspi-config` -> **Interface Options**:
 1. **I2C**: **Enable** (required for MPU6050 `0x68`, INA219 `0x40`, SSD1306 `0x3C`).
 2. **1-Wire**: **Enable** (required for DS18B20 on `GPIO4`).
-3. **SPI**: **KEEP DISABLED** — SPI0 CE1 claims `GPIO7` (Pin 26), which conflicts with `RELAY_PIN = 7`.
-4. **Serial Port**: **Disable** the login shell over serial (and serial port hardware if unused) so `GPIO15` (Pin 10, UART RXD) does not trigger the active 5V buzzer during boot.
+3. **SPI (with `dtoverlay=spi0-1cs`)**: **Enable** SPI for RFID-RC522 on `CE0` (`GPIO8`), AND add `dtoverlay=spi0-1cs` to `/boot/firmware/config.txt` (or `/boot/config.txt`) so SPI0 does **not** claim `CE1` (`GPIO7`, Pin 26), leaving `GPIO7` free for `RELAY_PIN = 7`.
+4. **Serial Port**: **Disable** the login shell over serial (and serial port hardware) so `GPIO14` (Pin 8, RFID `RST`) and `GPIO15` (Pin 10, active 5V buzzer) are free and do not toggle during boot.
 
 Reboot after updating `raspi-config`, then verify I2C & 1-Wire:
 ```bash

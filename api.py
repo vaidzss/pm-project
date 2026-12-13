@@ -188,6 +188,150 @@ async def api_assets(_request: Request) -> JSONResponse:
     )
 
 
+async def api_rfid_latest(_request: Request) -> JSONResponse:
+    now = db.utc_now()
+    with db.get_connection(config.DB_PATH) as conn:
+        scan_row = conn.execute(
+            """
+            SELECT scan_id, timestamp, tag_uid, target, label
+            FROM RFID_Scan_Log
+            ORDER BY scan_id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if scan_row is None:
+            return JSONResponse({"scan": None, "stations": []})
+
+        scan = dict(scan_row)
+        target = scan["target"]
+        if target == "UNKNOWN":
+            return JSONResponse({"scan": scan, "stations": []})
+
+        if target == "ALL":
+            machine_rows = conn.execute(
+                """
+                SELECT m.*, s.is_running, s.accumulated_hours, s.status,
+                       s.led_r, s.led_g, s.led_b, s.last_heartbeat
+                FROM Machine_Master m
+                JOIN Station_State s ON s.machine_id = m.machine_id
+                WHERE m.active_flag = 1
+                ORDER BY m.machine_id ASC
+                """
+            ).fetchall()
+        else:
+            machine_rows = conn.execute(
+                """
+                SELECT m.*, s.is_running, s.accumulated_hours, s.status,
+                       s.led_r, s.led_g, s.led_b, s.last_heartbeat
+                FROM Machine_Master m
+                JOIN Station_State s ON s.machine_id = m.machine_id
+                WHERE m.machine_id = ? AND m.active_flag = 1
+                """,
+                (target,),
+            ).fetchall()
+
+        latest_tel = conn.execute(
+            """
+            SELECT temp_c, current_ma, accel_rms_g
+            FROM Sensor_Telemetry
+            ORDER BY telemetry_id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        tel = dict(latest_tel) if latest_tel else {}
+
+        stations_payload: list[dict[str, Any]] = []
+        for m in machine_rows:
+            mid = m["machine_id"]
+            acc_hrs = float(m["accumulated_hours"])
+            stale = scheduler.is_station_stale(m["last_heartbeat"], now=now)
+            run_state = "STALE" if stale else ("RUNNING" if int(m["is_running"]) == 1 else "STOPPED")
+
+            plans = conn.execute(
+                "SELECT * FROM Maintenance_Plan WHERE machine_id = ? AND active_flag = 1",
+                (mid,),
+            ).fetchall()
+            hours_remaining: list[float] = []
+            for p in plans:
+                if p["hour_interval"] is not None and float(p["hour_interval"]) > 0:
+                    used = max(0.0, acc_hrs - float(p["hours_at_last_service"]))
+                    hours_remaining.append(round(max(0.0, float(p["hour_interval"]) - used), 3))
+            hours_to_next_pm = min(hours_remaining) if hours_remaining else None
+
+            open_wos = conn.execute(
+                """
+                SELECT w.work_order_id, w.status, w.priority, p.activity
+                FROM Work_Order w
+                JOIN Maintenance_Plan p ON p.plan_id = w.plan_id
+                WHERE p.machine_id = ?
+                  AND w.status NOT IN (?, ?)
+                ORDER BY w.created_at DESC
+                """,
+                (mid, config.WO_COMPLETED, config.WO_CANCELLED),
+            ).fetchall()
+
+            last_hist = conn.execute(
+                """
+                SELECT h.completed_at
+                FROM Maintenance_History h
+                JOIN Maintenance_Plan p ON p.plan_id = h.plan_id
+                WHERE p.machine_id = ?
+                ORDER BY h.history_id DESC
+                LIMIT 1
+                """,
+                (mid,),
+            ).fetchone()
+
+            stations_payload.append(
+                {
+                    "station_id": mid,
+                    "name": m["name"],
+                    "department": m["department"],
+                    "location": m["location"],
+                    "state": run_state,
+                    "status": m["status"],
+                    "led_r": int(m["led_r"]),
+                    "led_g": int(m["led_g"]),
+                    "led_b": int(m["led_b"]),
+                    "runtime_hours": round(acc_hrs, 3),
+                    "hours_to_next_pm": hours_to_next_pm,
+                    "temp_c": tel.get("temp_c"),
+                    "vibration_rms": tel.get("accel_rms_g"),
+                    "current_ma": tel.get("current_ma") if mid == config.MOTOR_STATION_ID else None,
+                    "open_work_orders": len(open_wos),
+                    "open_work_order_items": [dict(w) for w in open_wos],
+                    "last_maintenance": last_hist["completed_at"] if last_hist else None,
+                }
+            )
+
+    return JSONResponse({"scan": scan, "stations": stations_payload})
+
+
+async def api_rfid_tags_list(_request: Request) -> JSONResponse:
+    with db.get_connection(config.DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT tag_uid, target, label FROM RFID_Tag_Registry ORDER BY tag_uid ASC"
+        ).fetchall()
+    return JSONResponse({"items": [dict(r) for r in rows]})
+
+
+async def api_rfid_tags_register(request: Request) -> JSONResponse:
+    body = await _read_json(request)
+    try:
+        res = db.run_with_retry(
+            lambda conn: db.register_rfid_tag(
+                conn,
+                tag_uid=str(body.get("tag_uid", "")),
+                target=str(body.get("target", "")),
+                label=str(body.get("label", "")),
+            ),
+            config.DB_PATH,
+        )
+        return JSONResponse(res)
+    except ValueError as exc:
+        return _json_err(str(exc))
+
+
 async def api_command(request: Request) -> JSONResponse:
     body = await _read_json(request)
     machine_id = str(body.get("machine_id", "")).strip()
@@ -513,6 +657,9 @@ def create_app() -> Starlette:
         Route("/api/work-orders", api_work_orders, methods=["GET"]),
         Route("/api/kpis", api_kpis, methods=["GET"]),
         Route("/api/assets", api_assets, methods=["GET"]),
+        Route("/api/rfid/latest", api_rfid_latest, methods=["GET"]),
+        Route("/api/rfid/tags", api_rfid_tags_list, methods=["GET"]),
+        Route("/api/rfid/tags", api_rfid_tags_register, methods=["POST"]),
         Route("/api/command", api_command, methods=["POST"]),
         Route("/api/work-orders/open", api_open_wo, methods=["POST"]),
         Route("/api/work-orders/{wo_id}/assign", api_assign_wo, methods=["POST"]),

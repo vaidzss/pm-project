@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import SparkChart from './components/SparkChart.jsx'
 
 const LED_BADGES = {
@@ -34,6 +34,14 @@ export default function App() {
   const [kpis, setKpis] = useState(null)
   const [assets, setAssets] = useState({ machines: [], plans: [], history: [], runtime_log: [] })
   const [toast, setToast] = useState(null)
+
+  // RFID live state & modal
+  const [rfidLatest, setRfidLatest] = useState({ scan: null, stations: [] })
+  const [rfidTags, setRfidTags] = useState([])
+  const [rfidModalOpen, setRfidModalOpen] = useState(false)
+  const [newRfidTag, setNewRfidTag] = useState({ tag_uid: '', target: 'ST-01', label: '' })
+  const lastSeenScanIdRef = useRef(null)
+  const rfidInitializedRef = useRef(false)
 
   // Work Order UI state
   const [woFilter, setWoFilter] = useState('active')
@@ -77,28 +85,56 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [ov, tel, wos, kpiData, assetData] = await Promise.all([
+      const [ov, tel, wos, kpiData, assetData, tagsData] = await Promise.all([
         apiFetch('/api/overview'),
         apiFetch('/api/telemetry?limit=100'),
         apiFetch('/api/work-orders'),
         apiFetch('/api/kpis'),
         apiFetch('/api/assets'),
+        apiFetch('/api/rfid/tags'),
       ])
       setOverview(ov)
       setTelemetry(tel.items || [])
       setWorkOrders(wos.items || [])
       setKpis(kpiData)
       setAssets(assetData)
+      setRfidTags(tagsData.items || [])
     } catch (err) {
       showToast(err.message)
     }
   }, [showToast])
+
+  const pollRfidLatest = useCallback(async () => {
+    try {
+      const data = await apiFetch('/api/rfid/latest')
+      setRfidLatest(data)
+      const scanId = data?.scan?.scan_id ?? null
+      if (!rfidInitializedRef.current) {
+        // Ignore historical scans on initial page load; only pop up on fresh taps
+        lastSeenScanIdRef.current = scanId
+        rfidInitializedRef.current = true
+        return
+      }
+      if (scanId !== null && (lastSeenScanIdRef.current === null || scanId > lastSeenScanIdRef.current)) {
+        lastSeenScanIdRef.current = scanId
+        setRfidModalOpen(true)
+      }
+    } catch {
+      // Keep polling silently
+    }
+  }, [])
 
   useEffect(() => {
     loadAll()
     const timer = setInterval(loadAll, 1500)
     return () => clearInterval(timer)
   }, [loadAll])
+
+  useEffect(() => {
+    pollRfidLatest()
+    const rfidTimer = setInterval(pollRfidLatest, 1000)
+    return () => clearInterval(rfidTimer)
+  }, [pollRfidLatest])
 
   const technicians = overview?.technicians || []
 
@@ -223,6 +259,21 @@ export default function App() {
     }
   }
 
+  const handleRegisterRfidTag = async (e) => {
+    e.preventDefault()
+    try {
+      const res = await apiFetch('/api/rfid/tags', {
+        method: 'POST',
+        body: JSON.stringify(newRfidTag),
+      })
+      showToast(`Registered RFID card ${res.tag_uid} → ${res.target}`)
+      setNewRfidTag({ tag_uid: '', target: 'ST-01', label: '' })
+      loadAll()
+    } catch (err) {
+      showToast(err.message)
+    }
+  }
+
   return (
     <div className="app-shell">
       {/* Editorial Atelier Masthead */}
@@ -260,6 +311,22 @@ export default function App() {
           <span className="mode-tag">
             {(overview?.hardware_mode || 'mock').toUpperCase()} · {overview?.time_scale ?? 360}x
           </span>
+
+          <button
+            className="rfid-badge-btn"
+            title="View latest RFID card scan"
+            onClick={() => {
+              if (rfidLatest?.scan) {
+                setRfidModalOpen(true)
+              } else {
+                showToast('No RFID card scanned yet')
+              }
+            }}
+          >
+            {rfidLatest?.scan
+              ? `Last RFID Tap: ${rfidLatest.scan.tag_uid} (${rfidLatest.scan.target})`
+              : 'Last RFID Tap: None'}
+          </button>
 
           <button
             className="btn btn-soft btn-sm"
@@ -518,6 +585,12 @@ export default function App() {
                       onClick={() => handleCommand('ST-01', 'CLEAR_FAULTS', 'Simulated faults cleared')}
                     >
                       Clear Sim Faults
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => handleCommand('E1:E9:16:06', 'SIMULATE_RFID', 'Simulated RFID tap E1:E9:16:06')}
+                    >
+                      Tap Card E1:E9:16:06
                     </button>
                   </div>
                 </>
@@ -1136,7 +1209,200 @@ export default function App() {
               </form>
             </div>
           )}
+
+          <div className="two-col" style={{ marginTop: 26 }}>
+            <div className="card">
+              <h3 className="section-heading">RFID Card Registry</h3>
+              <p className="section-sub">Registered MFRC522 tags mapped to All Stations or a single station.</p>
+              <div className="table-wrap">
+                <table className="atelier-table">
+                  <thead>
+                    <tr>
+                      <th>Tag UID</th>
+                      <th>Target</th>
+                      <th>Label</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rfidTags.map((t) => (
+                      <tr key={t.tag_uid}>
+                        <td style={{ fontFamily: 'var(--font-mono)' }}>{t.tag_uid}</td>
+                        <td><span className="mode-tag">{t.target}</span></td>
+                        <td>{t.label}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <form className="card form-grid" onSubmit={handleRegisterRfidTag}>
+              <h3 className="section-heading">Register RFID Card</h3>
+              <p className="section-sub">Tap an unknown card to read its UID, then assign it here.</p>
+              <div className="form-row-2">
+                <div>
+                  <label className="field-label">Card UID (Hex)</label>
+                  <input
+                    className="input-field"
+                    style={{ width: '100%' }}
+                    placeholder="E1:E9:16:06"
+                    value={newRfidTag.tag_uid}
+                    onChange={(e) => setNewRfidTag({ ...newRfidTag, tag_uid: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Target Scope</label>
+                  <select
+                    className="select-pill"
+                    style={{ width: '100%' }}
+                    value={newRfidTag.target}
+                    onChange={(e) => setNewRfidTag({ ...newRfidTag, target: e.target.value })}
+                  >
+                    <option value="ALL">ALL (All Machines Overview)</option>
+                    <option value="ST-01">ST-01 (Lockstitch)</option>
+                    <option value="ST-02">ST-02 (Overlock)</option>
+                    <option value="ST-03">ST-03 (Cutting)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="field-label">Card Label</label>
+                <input
+                  className="input-field"
+                  style={{ width: '100%' }}
+                  placeholder="Floor Supervisor Keycard"
+                  value={newRfidTag.label}
+                  onChange={(e) => setNewRfidTag({ ...newRfidTag, label: e.target.value })}
+                />
+              </div>
+              <button className="btn btn-primary" type="submit">Register RFID Tag</button>
+            </form>
+          </div>
         </>
+      )}
+
+      {/* RFID Tap Overview Modal */}
+      {rfidModalOpen && rfidLatest?.scan && (
+        <div className="rfid-modal-backdrop" onClick={() => setRfidModalOpen(false)}>
+          <div className="rfid-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 14 }}>
+              <div>
+                <div className="masthead-eyebrow">
+                  RFID Card Tap · {rfidLatest.scan.tag_uid}
+                </div>
+                <h2 className="section-heading" style={{ fontSize: '1.75rem', marginBottom: 4 }}>
+                  {rfidLatest.scan.target === 'ALL'
+                    ? 'All Machines Overview'
+                    : rfidLatest.scan.target === 'UNKNOWN'
+                    ? 'Unregistered RFID Tag'
+                    : `${rfidLatest.scan.target} · Machine Snapshot`}
+                </h2>
+                <div style={{ fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
+                  {rfidLatest.scan.label} · Scanned at {new Date(rfidLatest.scan.timestamp).toLocaleString()}
+                </div>
+              </div>
+              <button className="btn btn-soft btn-sm" onClick={() => setRfidModalOpen(false)}>
+                Close
+              </button>
+            </div>
+
+            {rfidLatest.scan.target === 'UNKNOWN' ? (
+              <div className="banner banner-warn" style={{ marginTop: 20, marginBottom: 0 }}>
+                <div>
+                  Tag <strong>{rfidLatest.scan.tag_uid}</strong> is not registered yet. Copy this UID into the{' '}
+                  <strong>Machines &amp; Audit → Register RFID Card</strong> form to map it.
+                </div>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setNewRfidTag({ ...newRfidTag, tag_uid: rfidLatest.scan.tag_uid })
+                    setTab('Machines & Audit')
+                    setRfidModalOpen(false)
+                  }}
+                >
+                  Register This Tag
+                </button>
+              </div>
+            ) : (
+              <div
+                className="rfid-modal-grid"
+                style={
+                  rfidLatest.stations.length === 1
+                    ? { gridTemplateColumns: 'minmax(0, 1fr)', maxWidth: 540 }
+                    : undefined
+                }
+              >
+                {rfidLatest.stations.map((st) => {
+                  const ledKey = `${st.led_r},${st.led_g},${st.led_b}`
+                  const badge = LED_BADGES[ledKey] || LED_BADGES['0,1,0']
+                  return (
+                    <div
+                      key={st.station_id}
+                      className="card"
+                      style={{ padding: '20px 22px', borderTop: `4px solid ${badge.dot}` }}
+                    >
+                      <div className="station-head" style={{ marginBottom: 14 }}>
+                        <div>
+                          <div className="station-id">{st.station_id} · {st.state}</div>
+                          <div className="station-name" style={{ fontSize: '1.35rem' }}>{st.name}</div>
+                        </div>
+                        <span
+                          className="pill-status"
+                          style={{ color: badge.color, background: badge.bg, borderColor: badge.border }}
+                        >
+                          <span className="pill-dot" style={{ background: badge.dot }} />
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      <div className="station-metrics" style={{ marginBottom: 12 }}>
+                        <div>
+                          <div className="metric-label">Runtime Hours</div>
+                          <div className="metric-value">{Number(st.runtime_hours).toFixed(3)} h</div>
+                        </div>
+                        <div>
+                          <div className="metric-label">Until Next PM</div>
+                          <div className="metric-value">
+                            {st.hours_to_next_pm !== null ? `${Number(st.hours_to_next_pm).toFixed(2)} h` : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12, fontSize: '0.78rem' }}>
+                        <div className="stat-tile" style={{ padding: '8px 10px' }}>
+                          <div className="stat-k">Temp</div>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                            {st.temp_c != null ? `${Number(st.temp_c).toFixed(1)}°C` : '—'}
+                          </div>
+                        </div>
+                        <div className="stat-tile" style={{ padding: '8px 10px' }}>
+                          <div className="stat-k">Vib</div>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                            {st.vibration_rms != null ? `${Number(st.vibration_rms).toFixed(2)}g` : '—'}
+                          </div>
+                        </div>
+                        <div className="stat-tile" style={{ padding: '8px 10px' }}>
+                          <div className="stat-k">Current</div>
+                          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>
+                            {st.current_ma != null ? `${Number(st.current_ma).toFixed(0)}mA` : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ fontSize: '0.80rem', color: 'var(--ink-secondary)' }}>
+                        <div>Open Work Orders: <strong>{st.open_work_orders}</strong></div>
+                        <div>
+                          Last Service:{' '}
+                          {st.last_maintenance ? new Date(st.last_maintenance).toLocaleString() : 'Not yet verified'}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {toast && <div className="toast-bar">{toast}</div>}

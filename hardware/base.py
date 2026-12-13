@@ -35,6 +35,10 @@ class HardwareInterface(ABC):
     def poll_buttons(self) -> list[tuple[str, str]]:
         """Return buffered physical button events as (machine_id, command) tuples."""
 
+    def poll_rfid(self) -> list[str]:
+        """Non-blocking poll returning any detected RFID UID strings (e.g. 'E1:E9:16:06')."""
+        return []
+
     @abstractmethod
     def set_station_led(self, machine_id: str, r: int, g: int, b: int) -> None:
         """Set logical RGB state (0 or 1 per channel) for a station's RGB LED."""

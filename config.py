@@ -55,6 +55,18 @@ OLED_ADDR = 0x3C
 OLED_WIDTH = 128
 OLED_HEIGHT = 64
 
+# RFID-RC522 (SPI0 CE0 + GPIO14 RST; requires dtoverlay=spi0-1cs so GPIO7 remains free for Relay)
+RFID_ENABLED = True
+RFID_SPI_BUS = 0
+RFID_SPI_DEVICE = 0  # /dev/spidev0.0 (CE0 = GPIO8, Pin 24)
+RFID_SPI_MAX_SPEED_HZ = 1_000_000
+RFID_RST_PIN = 14  # BCM GPIO14 (Physical Pin 8)
+RFID_DEBOUNCE_SEC = 2.0
+RFID_OLED_HOLD_SEC = 3.0
+RFID_DEFAULT_TAGS: tuple[tuple[str, str, str], ...] = (
+    ("E1:E9:16:06", "ALL", "Master All-Machines Card"),
+)
+
 # 1-Wire Bus
 DS18B20_PIN = 4  # BCM GPIO4 (Physical Pin 7) with 4.7k pull-up resistor
 W1_DEVICES_GLOB = "/sys/bus/w1/devices/28-*/w1_slave"
@@ -115,6 +127,7 @@ CMD_CLEAR_FAULTS = "CLEAR_FAULTS"
 CMD_RESET_SAFETY_INTERLOCK = "RESET_SAFETY_INTERLOCK"
 CMD_MUTE_BUZZER = "MUTE_BUZZER"
 CMD_UNMUTE_BUZZER = "UNMUTE_BUZZER"
+CMD_SIMULATE_RFID = "SIMULATE_RFID"
 
 
 @dataclass(frozen=True)

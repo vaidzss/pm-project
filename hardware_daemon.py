@@ -58,6 +58,11 @@ class HardwareDaemon:
         self._last_motor_toggle_mono: float | None = None
         self._overcurrent_streak: int = 0
 
+        # RFID debounce & temporary OLED summary state
+        self._last_rfid_seen: dict[str, float] = {}
+        self._rfid_oled_until_mono: float = 0.0
+        self._rfid_oled_lines: list[str] = []
+
     def start(self) -> None:
         """Initialize database, enforce safe boot state (all motors/relays OFF), and setup driver."""
         db.init_db(self.db_path, seed=True)
@@ -119,9 +124,10 @@ class HardwareDaemon:
         events: list[tuple[str, str]],
         now: datetime,
         mono_now: float,
-    ) -> list[int]:
-        """Process queued/button commands inside DB transaction; return beep counts to play outside lock."""
+    ) -> tuple[list[int], list[str]]:
+        """Process queued/button commands inside DB transaction; return (beeps, simulated_rfid_uids)."""
         beeps_to_play: list[int] = []
+        sim_rfids: list[str] = []
         for machine_id, command in events:
             if command == config.CMD_RUN_STOP:
                 if machine_id in config.STATION_IDS or self._station_exists(conn, machine_id):
@@ -157,6 +163,9 @@ class HardwareDaemon:
                         now=now,
                     )
                     beeps_to_play.append(1)
+            elif command == config.CMD_SIMULATE_RFID:
+                if machine_id:
+                    sim_rfids.append(machine_id)
             elif command == config.CMD_INJECT_OVER_TEMP:
                 if isinstance(self.driver, MockHardwareDriver):
                     self.driver.inject_fault(over_temp=True)
@@ -195,7 +204,7 @@ class HardwareDaemon:
                         "UPDATE Station_State SET buzzer_muted = 0 WHERE machine_id = ?",
                         (machine_id,),
                     )
-        return beeps_to_play
+        return beeps_to_play, sim_rfids
 
     @staticmethod
     def _station_exists(conn, machine_id: str) -> bool:
@@ -223,8 +232,9 @@ class HardwareDaemon:
             dt_sec = config.DAEMON_TICK_SEC
         self._last_tick_mono = mono_now
 
-        # Poll non-blocking hardware button queue before opening DB
+        # Poll non-blocking hardware button & RFID queues before opening DB
         button_events = self.driver.poll_buttons()
+        hw_rfid_uids = self.driver.poll_rfid() if config.RFID_ENABLED else []
 
         # --- PHASE A: Short SQLite transaction (commands, runtime accumulation, rule evaluation) ---
         def _phase_a_schedule(conn) -> dict[str, Any]:
@@ -233,7 +243,7 @@ class HardwareDaemon:
             for r in queued_rows:
                 db.mark_command_processed(conn, int(r["cmd_id"]))
 
-            beeps_cmd = self._process_commands(
+            beeps_cmd, sim_rfids = self._process_commands(
                 conn, button_events + queued_events, current_time, mono_now
             )
 
@@ -257,6 +267,18 @@ class HardwareDaemon:
                 "SELECT * FROM Station_State ORDER BY machine_id ASC"
             ).fetchall()
             state_by_id = {r["machine_id"]: dict(r) for r in state_rows}
+
+            # Process RFID taps with per-UID debounce
+            rfid_scans: list[dict[str, Any]] = []
+            for raw_uid in hw_rfid_uids + sim_rfids:
+                norm_uid = db.normalize_uid(raw_uid)
+                last_seen = self._last_rfid_seen.get(norm_uid)
+                if last_seen is not None and (mono_now - last_seen) < config.RFID_DEBOUNCE_SEC:
+                    continue
+                self._last_rfid_seen[norm_uid] = mono_now
+                scan_rec = db.record_rfid_scan(conn, norm_uid, now=current_time)
+                rfid_scans.append(scan_rec)
+                beeps_cmd.append(1)
 
             motor_station_state = state_by_id.get(config.MOTOR_STATION_ID)
             motor_requested = (
@@ -291,6 +313,7 @@ class HardwareDaemon:
                 "motor_requested": motor_requested,
                 "timeout_note": timeout_note,
                 "beeps_cmd": beeps_cmd,
+                "rfid_scans": rfid_scans,
             }
 
         phase_a = db.run_with_retry(_phase_a_schedule, self.db_path)
@@ -403,10 +426,58 @@ class HardwareDaemon:
             self.driver.beep(count=3)
             self._last_overdue_beep_ts = mono_now
 
+        # Update temporary RFID OLED summary if a card was scanned this tick
+        rfid_scans: list[dict[str, Any]] = phase_a["rfid_scans"]
+        if rfid_scans:
+            latest_scan = rfid_scans[-1]
+            target = latest_scan["target"]
+            short_map = {
+                config.STATUS_NORMAL: "NORM",
+                config.STATUS_DUE_SOON: "DUE ",
+                config.STATUS_OVERDUE: "OVRD",
+                config.STATUS_AWAITING_VERIFICATION: "WAIT",
+            }
+            if target == "ALL":
+                summary_lines = [
+                    f"RFID: {latest_scan['tag_uid']}",
+                    "ALL MACHINES SUMMARY",
+                ]
+                for mid in active_ids[:3]:
+                    st_r = state_by_id.get(mid, {})
+                    st_ev = eval_results.get(mid, {})
+                    st_code = short_map.get(st_ev.get("status", ""), "NORM")
+                    hrs_v = float(st_r.get("accumulated_hours", 0.0))
+                    summary_lines.append(f"{mid} {st_code} {hrs_v:.2f}h")
+            elif target in state_by_id:
+                st_r = state_by_id[target]
+                st_ev = eval_results.get(target, {})
+                run_s = "RUN" if int(st_r.get("is_running", 0)) == 1 else "STOP"
+                summary_lines = [
+                    f"RFID: {latest_scan['label'][:15]}",
+                    f"{target} | {run_s}",
+                    f"PM: {st_ev.get('status', 'NORMAL')[:16]}",
+                    f"Runtime: {float(st_r.get('accumulated_hours', 0.0)):.2f}h",
+                ]
+            else:
+                summary_lines = [
+                    "RFID UNREGISTERED",
+                    f"UID: {latest_scan['tag_uid']}",
+                    "Register in UI",
+                ]
+            self._rfid_oled_lines = summary_lines
+            self._rfid_oled_until_mono = mono_now + config.RFID_OLED_HOLD_SEC
+
         # Cycle 0.96" SSD1306 OLED screen (isolated from failures & outside DB lock)
         oled_lines: list[str] = []
         oled_preview: str | None = None
-        if active_ids:
+        if mono_now < self._rfid_oled_until_mono and self._rfid_oled_lines:
+            oled_lines = list(self._rfid_oled_lines)
+            try:
+                oled_preview = self.driver.render_oled(oled_lines)
+            except Exception as exc:
+                logger.warning("OLED render raised exception (non-fatal): %s", exc)
+                oled_preview = None
+        elif active_ids:
             if (mono_now - self._last_oled_switch_ts) >= config.OLED_CYCLE_SEC:
                 self._oled_station_idx = (self._oled_station_idx + 1) % len(active_ids)
                 self._last_oled_switch_ts = mono_now
@@ -522,6 +593,7 @@ class HardwareDaemon:
             "safety_trip": safety_trip,
             "trip_reasons": trip_reasons,
             "oled_lines": oled_lines,
+            "rfid_scans": rfid_scans,
         }
 
     def run_forever(self) -> None:

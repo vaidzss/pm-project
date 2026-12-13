@@ -667,3 +667,71 @@ table.atelier-table td {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
   z-index: 100;
 }
+
+/* RFID Tap Badge & Modal */
+.rfid-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--stitch-strong);
+  background: var(--linen-card);
+  color: var(--denim);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rfid-badge-btn:hover {
+  border-color: var(--denim);
+  background: var(--linen-inset);
+}
+
+.rfid-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(30, 27, 24, 0.48);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 200;
+}
+
+.rfid-modal {
+  background: var(--linen-surface);
+  border: 1px solid var(--stitch-strong);
+  border-radius: 18px;
+  padding: 28px 30px;
+  width: 100%;
+  max-width: 1060px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 24px 60px rgba(30, 27, 24, 0.22);
+}
+
+.rfid-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 20px;
+}
+
+@media (max-width: 960px) {
+  .rfid-modal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .rfid-modal {
+    padding: 20px 16px;
+  }
+  .rfid-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}

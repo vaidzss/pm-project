@@ -37,6 +37,7 @@ class MockHardwareDriver(HardwareInterface):
             mid: (0, 0, 0) for mid in config.STATION_IDS
         }
         self._pending_buttons: list[tuple[str, str]] = []
+        self._pending_rfid: list[str] = []
         self._relay_active = False
         self._motor_active = False
         self._motor_duty = 0.0
@@ -76,6 +77,11 @@ class MockHardwareDriver(HardwareInterface):
         with self._button_lock:
             self._pending_buttons.append((machine_id, command))
 
+    def push_rfid_scan(self, tag_uid: str) -> None:
+        """Simulate an RFID card tap directly (used in mock mode and tests)."""
+        with self._button_lock:
+            self._pending_rfid.append(tag_uid)
+
     def inject_fault(
         self,
         over_temp: bool | None = None,
@@ -109,6 +115,12 @@ class MockHardwareDriver(HardwareInterface):
             events = list(self._pending_buttons)
             self._pending_buttons.clear()
             return events
+
+    def poll_rfid(self) -> list[str]:
+        with self._button_lock:
+            uids = list(self._pending_rfid)
+            self._pending_rfid.clear()
+            return uids
 
     def set_station_led(self, machine_id: str, r: int, g: int, b: int) -> None:
         with self._actuator_lock:
@@ -221,6 +233,11 @@ class MockHardwareDriver(HardwareInterface):
             mpu_health = "OK"
 
         oled_health = "UNAVAILABLE" if "oled" in self._failed_sensors else "OK (Virtual)"
+        rfid_health = (
+            "DISABLED"
+            if not config.RFID_ENABLED
+            else ("UNAVAILABLE" if "rfid" in self._failed_sensors else "OK (Mock)")
+        )
 
         return TelemetryReading(
             temp_c=temp_c,
@@ -234,6 +251,7 @@ class MockHardwareDriver(HardwareInterface):
                 "ina219": ina_health,
                 "mpu6050": mpu_health,
                 "oled": oled_health,
+                "rfid": rfid_health,
             },
         )
 
