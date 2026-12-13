@@ -137,8 +137,8 @@ STATION_PINOUTS: dict[str, StationPinout] = {
         led_r=22,  # Pin 15
         led_g=17,  # Pin 11
         led_b=27,  # Pin 13
-        btn_run_stop=5,  # Pin 29
-        btn_done=19,  # Pin 35
+        btn_run_stop=19,  # Pin 35
+        btn_done=5,  # Pin 29
     ),
     "ST-02": StationPinout(
         machine_id="ST-02",
@@ -155,8 +155,8 @@ STATION_PINOUTS: dict[str, StationPinout] = {
         led_r=21,  # Pin 40
         led_g=12,  # Pin 32
         led_b=20,  # Pin 38
-        btn_run_stop=13,  # Pin 33
-        btn_done=16,  # Pin 36
+        btn_run_stop=16,  # Pin 36
+        btn_done=13,  # Pin 33
     ),
 }
 

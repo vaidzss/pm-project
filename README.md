@@ -22,11 +22,11 @@ Production-clean, deterministic rule-based Preventive Maintenance (PM) schedulin
 | **I2C Bus** | SDA / SCL | GPIO2 / GPIO3 | Pin 3 / Pin 5 | MPU6050 (`0x68`), INA219 (`0x40`), SSD1306 (`0x3C`) |
 | **1-Wire** | DS18B20 Data | GPIO4 | Pin 7 | 4.7 kOhm pull-up to 3.3V |
 | **ST-01 Lockstitch** | RGB LED (R / G / B) | GPIO22 / 17 / 27 | Pin 15 / 11 / 13 | 330 Ohm per channel |
-| **ST-01 Lockstitch** | RUN/STOP / DONE | GPIO5 / GPIO19 | Pin 29 / Pin 35 | Wired to GND (internal pull-up) |
+| **ST-01 Lockstitch** | RUN/STOP / DONE | GPIO19 / GPIO5 | Pin 35 / Pin 29 | Wired to GND (internal pull-up) |
 | **ST-02 Overlock** | RGB LED (R / G / B) | GPIO25 / 23 / 24 | Pin 22 / 16 / 18 | 330 Ohm per channel |
 | **ST-02 Overlock** | RUN/STOP / DONE | GPIO6 / GPIO26 | Pin 31 / Pin 37 | Wired to GND (internal pull-up) |
 | **ST-03 Cutting** | RGB LED (R / G / B) | GPIO21 / 12 / 20 | Pin 40 / 32 / 38 | 330 Ohm per channel |
-| **ST-03 Cutting** | RUN/STOP / DONE | GPIO13 / GPIO16 | Pin 33 / Pin 36 | Wired to GND (internal pull-up) |
+| **ST-03 Cutting** | RUN/STOP / DONE | GPIO16 / GPIO13 | Pin 36 / Pin 33 | Wired to GND (internal pull-up) |
 | **Relay Module** | IN (Active-LOW) | GPIO7 | Pin 26 | VCC=5V (Pin 2), GND=Pin 6; COM=ext 5V(+), NO->INA219->Motor(+) |
 | **Motor NPN Switch** | Base (via 1 kOhm) | GPIO18 | Pin 12 | Motor(-) to Collector, Emitter to GND, 1N4007 flyback across motor |
 | **Active 5V Buzzer** | NPN Base (via 1 kOhm) | GPIO15 | Pin 10 | Powered by Pi 5V (Pin 4), Active-HIGH |
