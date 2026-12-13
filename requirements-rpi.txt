@@ -1,0 +1,5 @@
+-r requirements-common.txt
+gpiozero>=2.0.1
+lgpio>=0.2.2.0
+smbus2>=0.4.3
+luma.oled>=3.13.0

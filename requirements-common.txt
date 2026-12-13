@@ -1,0 +1,7 @@
+streamlit>=1.36.0
+starlette>=0.37.0
+uvicorn>=0.30.0
+pandas>=2.2.0
+plotly>=5.22.0
+pillow>=10.3.0
+pytest>=8.2.0
