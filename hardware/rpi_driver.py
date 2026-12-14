@@ -124,6 +124,7 @@ class RpiHardwareDriver(HardwareInterface):
 
     def __init__(self) -> None:
         self._event_queue: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._rfid_queue: queue.Queue[str] = queue.Queue(maxsize=16)
         self._actuator_lock = threading.Lock()
         self._ds_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -153,6 +154,7 @@ class RpiHardwareDriver(HardwareInterface):
         self._cached_ds_status: str = "UNAVAILABLE"
         self._ds_thread: threading.Thread | None = None
         self._buzzer_thread: threading.Thread | None = None
+        self._rfid_thread: threading.Thread | None = None
 
     def setup(self) -> None:
         from gpiozero import Button, Device, DigitalOutputDevice, LED, PWMOutputDevice
@@ -238,6 +240,15 @@ class RpiHardwareDriver(HardwareInterface):
             daemon=True,
         )
         self._buzzer_thread.start()
+
+        # Fast 10 Hz background RC522 RFID polling thread so brief taps are never missed
+        if config.RFID_ENABLED and self._rfid_ready:
+            self._rfid_thread = threading.Thread(
+                target=self._rfid_poll_loop,
+                name="rc522-poller",
+                daemon=True,
+            )
+            self._rfid_thread.start()
 
     def _make_btn_callback(self, machine_id: str, command: str):
         # Callback runs in gpiozero background thread: ONLY enqueue event, never touch SQLite/motor!
@@ -389,8 +400,8 @@ class RpiHardwareDriver(HardwareInterface):
         fifo_len = min(16, self._rc522_read_reg(self._RC_FIFO_LEVEL_REG))
         return [self._rc522_read_reg(self._RC_FIFO_DATA_REG) for _ in range(fifo_len)]
 
-    def poll_rfid(self) -> list[str]:
-        """Non-blocking poll for ISO14443A 4-byte UID via WUPA (0x52) + anticollision (0x93, 0x20)."""
+    def _poll_rfid_once(self) -> list[str]:
+        """Single non-blocking WUPA + anticollision read on SPI0."""
         if not config.RFID_ENABLED or not self._rfid_ready or self._spi is None:
             return []
         try:
@@ -403,6 +414,30 @@ class RpiHardwareDriver(HardwareInterface):
         except Exception as exc:
             logger.warning("RC522 poll error (%s); continuing.", exc)
             return []
+
+    def _rfid_poll_loop(self) -> None:
+        while not self._stop_event.is_set():
+            uids = self._poll_rfid_once()
+            for uid in uids:
+                try:
+                    self._rfid_queue.put_nowait(uid)
+                except queue.Full:
+                    pass
+            self._stop_event.wait(0.1)
+
+    def poll_rfid(self) -> list[str]:
+        """Return all buffered RFID UIDs captured by the 10 Hz RC522 background poller."""
+        if not config.RFID_ENABLED or not self._rfid_ready:
+            return []
+        if self._rfid_thread is None or not self._rfid_thread.is_alive():
+            return self._poll_rfid_once()
+        uids: list[str] = []
+        while True:
+            try:
+                uids.append(self._rfid_queue.get_nowait())
+            except queue.Empty:
+                break
+        return uids
 
     def cleanup(self) -> None:
         self._stop_event.set()

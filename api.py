@@ -304,7 +304,10 @@ async def api_rfid_latest(_request: Request) -> JSONResponse:
                 }
             )
 
-    return JSONResponse({"scan": scan, "stations": stations_payload})
+    return JSONResponse(
+        {"scan": scan, "stations": stations_payload},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def api_rfid_tags_list(_request: Request) -> JSONResponse:

@@ -13,6 +13,7 @@ const TABS = ['Atelier Floor', 'Work Orders', 'Telemetry & KPIs', 'Machines & Au
 
 async function apiFetch(url, options = {}) {
   const res = await fetch(url, {
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   })
@@ -110,9 +111,15 @@ export default function App() {
       setRfidLatest(data)
       const scanId = data?.scan?.scan_id ?? null
       if (!rfidInitializedRef.current) {
-        // Ignore historical scans on initial page load; only pop up on fresh taps
         lastSeenScanIdRef.current = scanId
         rfidInitializedRef.current = true
+        // If a card was tapped within the last 5 seconds right as the page opened, show it
+        if (data?.scan?.timestamp) {
+          const ageMs = Date.now() - Date.parse(data.scan.timestamp)
+          if (!Number.isNaN(ageMs) && ageMs >= 0 && ageMs <= 5000) {
+            setRfidModalOpen(true)
+          }
+        }
         return
       }
       if (scanId !== null && (lastSeenScanIdRef.current === null || scanId > lastSeenScanIdRef.current)) {
